@@ -67,6 +67,18 @@ class TableCard(ttk.LabelFrame):
         ttk.Label(self.compact_comment_frame, text="Comment (optional):", width=18).pack(side="left")
         self.compact_comment_entry = ttk.Entry(self.compact_comment_frame, textvariable=self.comment_var)
 
+        # Discount row for the running state -- same field as the one on the
+        # checkout panel (they share self.discount_var, created below, so
+        # both always show the same value). Shown between the Comment box
+        # and the Adjust-time row while running.
+        self.discount_var = tk.StringVar(value="0")
+        self.running_discount_frame = ttk.Frame(self)
+        ttk.Label(self.running_discount_frame, text="Discount %:").pack(side="left")
+        running_discount_entry = ttk.Entry(self.running_discount_frame, textvariable=self.discount_var, width=6)
+        running_discount_entry.pack(side="left", padx=4)
+        running_discount_entry.bind("<Return>", lambda e: self._apply_discount())
+        ttk.Button(self.running_discount_frame, text="Apply", command=self._apply_discount).pack(side="left")
+
         # Manually adjust stopwatch time (e.g. if user forgot to press Start)
         # Shown only while running, positioned right after Stop button and
         # before the comment box.
@@ -106,7 +118,6 @@ class TableCard(ttk.LabelFrame):
         discount_row = ttk.Frame(self.checkout_frame)
         discount_row.pack(fill="x", pady=(0, 4))
         ttk.Label(discount_row, text="Discount %:").pack(side="left")
-        self.discount_var = tk.StringVar(value="0")
         self.discount_entry = ttk.Entry(discount_row, textvariable=self.discount_var, width=6)
         self.discount_entry.pack(side="left", padx=4)
         self.discount_entry.bind("<Return>", lambda e: self._apply_discount())
@@ -158,10 +169,12 @@ class TableCard(ttk.LabelFrame):
         self._folded = not self._folded
         self.fold_btn.config(text="Unfold" if self._folded else "Fold")
         if self._folded:
+            self.running_discount_frame.pack_forget()
             self.adjustment_frame.pack_forget()
             self.items_section.pack_forget()
             self.checkout_frame.pack_forget()
         elif self.status == "running":
+            self.running_discount_frame.pack(fill="x", pady=(4, 0))
             self.adjustment_frame.pack(fill="x", pady=(4, 0))
             self.items_section.pack(fill="x", pady=(8, 0))
 
@@ -177,6 +190,7 @@ class TableCard(ttk.LabelFrame):
     def _clear_buttons(self):
         for w in (self.start_btn, self.stop_btn):
             w.pack_forget()
+        self.running_discount_frame.pack_forget()
         self.adjustment_frame.pack_forget()
         self.checkout_frame.pack_forget()
         self.items_section.pack_forget()
@@ -196,6 +210,7 @@ class TableCard(ttk.LabelFrame):
         self.status = "running"
         self.status_label.config(text="Running", foreground="#1a7f37")
         self.stop_btn.pack(fill="x")
+        self.running_discount_frame.pack(fill="x", pady=(4, 0))
         self.adjustment_frame.pack(fill="x", pady=(4, 0))
         self._build_items_section()
         if not self._folded:
@@ -247,7 +262,8 @@ class TableCard(ttk.LabelFrame):
             return
         session = self.db.set_session_discount(self.session_id, pct)
         self.discount_var.set(self._fmt_discount(pct))
-        self._update_cost_breakdown(session)
+        if self.status == "awaiting_checkout":
+            self._update_cost_breakdown(session)
 
     @staticmethod
     def _fmt_discount(pct):
@@ -408,6 +424,7 @@ class TableCard(ttk.LabelFrame):
         self._cached_rate = session["hourly_rate_snapshot"]
         self._cached_items_cost = 0.0
         self.comment_var.set("")  # fresh customer -- clear any leftover text from the last one
+        self.discount_var.set("0")
         self._render_running()
         self.app.notify_stopwatch_state_changed()
 
@@ -424,6 +441,7 @@ class TableCard(ttk.LabelFrame):
         self._cached_start = datetime.fromisoformat(session["start_time"])
         self._cached_rate = session["hourly_rate_snapshot"]
         self._cached_items_cost = session["items_cost"]
+        self.discount_var.set(self._fmt_discount(session["discount_percent"]))
         self._render_running()
         self.app.notify_stopwatch_state_changed()
 
@@ -450,6 +468,7 @@ class TableCard(ttk.LabelFrame):
             self._cached_rate = session["hourly_rate_snapshot"]
             self._cached_items_cost = session["items_cost"]
             self.comment_var.set(session.get("comment") or "")
+            self.discount_var.set(self._fmt_discount(session["discount_percent"]))
             self._render_running()
         elif session["status"] == "awaiting_checkout":
             self._render_awaiting_checkout(session)

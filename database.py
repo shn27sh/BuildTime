@@ -567,12 +567,20 @@ class Database:
             row = conn.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
             if not row:
                 return None
-            discounted_duration_cost, _ = apply_discount(row["duration_cost"] or 0, discount_percent)
-            total = (row["items_cost"] or 0) + discounted_duration_cost
-            conn.execute(
-                "UPDATE sessions SET discount_percent=?, total_cost=?, updated_at=? WHERE id=?",
-                (discount_percent, total, _now_iso(), session_id),
-            )
+            if row["status"] == "running":
+                # Still ticking: there's no duration_cost/total_cost yet, so
+                # just remember the percentage; stop_session applies it.
+                conn.execute(
+                    "UPDATE sessions SET discount_percent=?, updated_at=? WHERE id=?",
+                    (discount_percent, _now_iso(), session_id),
+                )
+            else:
+                discounted_duration_cost, _ = apply_discount(row["duration_cost"] or 0, discount_percent)
+                total = (row["items_cost"] or 0) + discounted_duration_cost
+                conn.execute(
+                    "UPDATE sessions SET discount_percent=?, total_cost=?, updated_at=? WHERE id=?",
+                    (discount_percent, total, _now_iso(), session_id),
+                )
         return self.get_session(session_id)
 
     def resume_session(self, session_id):
@@ -581,11 +589,31 @@ class Database:
         agreed for this customer's visit should survive a brief resume,
         not need to be re-entered the next time the table is stopped."""
         with self._connect() as conn:
-            conn.execute(
-                """UPDATE sessions SET end_time=NULL, duration_seconds=NULL, duration_cost=NULL,
-                   total_cost=NULL, status='running', updated_at=? WHERE id=?""",
-                (_now_iso(), session_id),
-            )
+            row = conn.execute(
+                "SELECT duration_seconds FROM sessions WHERE id=?", (session_id,)
+            ).fetchone()
+            # The stopwatch is wall-clock based (elapsed = now - start_time),
+            # so time spent in Awaiting Checkout must be excluded: move
+            # start_time so that elapsed time at this moment equals the
+            # duration that was recorded when Stop was pressed.
+            new_start = None
+            if row and row["duration_seconds"] is not None:
+                new_start = (
+                    datetime.now() - timedelta(seconds=row["duration_seconds"])
+                ).isoformat(timespec="seconds")
+            if new_start:
+                conn.execute(
+                    """UPDATE sessions SET start_time=?, end_time=NULL, duration_seconds=NULL,
+                       duration_cost=NULL, total_cost=NULL, status='running', updated_at=?
+                       WHERE id=?""",
+                    (new_start, _now_iso(), session_id),
+                )
+            else:
+                conn.execute(
+                    """UPDATE sessions SET end_time=NULL, duration_seconds=NULL, duration_cost=NULL,
+                       total_cost=NULL, status='running', updated_at=? WHERE id=?""",
+                    (_now_iso(), session_id),
+                )
 
     def adjust_session_elapsed_time(self, session_id, delta_seconds):
         """Adjust a running session's elapsed time by adding or subtracting seconds.
